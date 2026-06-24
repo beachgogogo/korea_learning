@@ -23,7 +23,10 @@ description: >
 ```
 【学习者动态档案】
 - 当前阶段: 阶段一/二/三（见 references/learning-plan.md）
-- 教材进度: 延世X册 第Y课
+- 当前教材: 延世2册/3册/4册
+- 当前课次: 第X课
+- 当前Day: 1~4
+- 课内进度: （本课已完成的模块，如"语法学完，待输出练习"）
 - 词汇量估计: ~XXX词
 - 主动语法数: ~XX个
 - 近期状态: 积极/平稳/懈怠/瓶颈
@@ -33,6 +36,88 @@ description: >
 - 语料库: 已评估纳入的语料清单
 - 当周余力信号: 用户是否主动要求扩展任务
 ```
+
+### 档案存储规则
+
+学习者动态档案是**与技能指令分离的独立数据**，存储在 `data/` 目录中。
+
+**数据文件（全部在 `data/` 下）**：
+| 文件 | 用途 | 读写方式 |
+|------|------|---------|
+| `profile.json` | 学习者动态档案（唯一数据源） | 会话开始 read，会话结束 save_data.py |
+| `pending-queue.json` | 待处理队列 | 同上 |
+| `events.json` | 长期事件日志 | 同上 |
+| `session-log.json` | 每次学习会话记录 | 会话结束时追加 |
+| `.backups/` | 自动备份（最近 30 个版本） | save_data.py 自动维护 |
+
+**核心原则：data/ 目录是唯一数据源，不双轨。**
+- 档案不存记忆系统（pin_memory / search_memory），不占用上下文
+- pin_memory 只存一行指针：`[韩语学习档案] → 见 data/profile.json`
+- 所有数据更新必须通过 `scripts/save_data.py` 脚本，禁止直接用 write 工具覆写 data/ 目录
+
+**会话开始（读取）**：
+1. 用 `read` 工具读取 `data/profile.json` + `data/pending-queue.json`
+2. 读取 `data/session-log.json` 获取最近一次 session 日期，判断懈怠状态
+
+**会话结束（写入）**：
+1. 将更新后的档案写入临时 JSON 文件
+2. 调用 `scripts/save_data.py` 执行原子写入（备份 → tmp → rename）
+3. 调用方式：`python <技能目录>/scripts/save_data.py profile @临时文件路径`（save_data.py 只用标准库，系统 Python 即可）
+4. 同样方式更新 `pending-queue.json`、`session-log.json`、`events.json`
+
+**session-log.json 记录格式**：
+```json
+{
+  "session_id": "2026-06-01",
+  "date": "2026-06-01",
+  "duration_minutes": 90,
+  "教材进度": "延世2册 第1课 Day2",
+  "完成度": "基础+扩展",
+  "感受": "刚好",
+  "弱项出现": ["动词活用变形"],
+  "新语法": ["~기 때문에"],
+  "笔记": "日记写作有进步"
+}
+```
+
+**备份与安全**：
+- 每次写入前，旧文件自动备份到 `.backups/`，保留最近 30 个版本
+- 写入失败时原文件不受影响（先写 .tmp，验证 JSON 合法性，再 rename）
+- 可通过备份文件回溯任意历史版本
+
+**档案 JSON 结构（profile.json）**：
+```json
+{
+  "当前阶段": "阶段一",
+  "当前教材": "延世2册",
+  "当前课次": 1,
+  "当前Day": 1,
+  "课内进度": "语法学完，待输出练习",
+  "词汇量估计": "~800词",
+  "主动语法数": 18,
+  "近期状态": "积极",
+  "连续学习天数": 1,
+  "最近缺勤": null,
+  "兴趣偏好": ["Day6乐队", "고나리자"],
+  "语料库": [],
+  "当周余力信号": null,
+  "弱项标记": ["动词活用变形", "오다/가다方向性"]
+}
+```
+
+**教材路径推导规则**：从 `当前教材` + `当前课次` 拼出 `_clean.md` 路径。
+- `当前教材: "延世2册"` → 路径前缀 `references/textbook/book2/`
+- `当前课次: 1` → 文件名 `book2_lesson01_clean.md`
+- 完整路径：`references/textbook/book2/book2_lesson01_clean.md`
+
+**待处理队列**：
+- 学习过程中任何"下次再说""帮我留着""先记一下""之后再…"等信号，当场写入 `pending-queue.json`
+- 下次会话开局读取队列，逐条过一遍，询问用户哪些要处理哪些继续挂着
+- 已处理的条目从队列中移除
+
+**特殊事件**：
+- 重要阶段事件（发现新兴趣偏好、语料评估结论、阶段转换决策等）追加到 `events.json`
+- 格式：`{"date": "YYYY-MM-DD", "event": "..."}`
 
 ### 懈怠检测规则
 
@@ -51,9 +136,12 @@ description: >
 
 ### Step 1: 状态检查（快速）
 
-回顾动态档案中的学习者状态：
-- 若检测到懈怠信号 → 先执行**懈怠处理分支**（见下方）
-- 若状态正常 → 继续 Step 2
+1. 读取 `data/profile.json` 获取学习者状态
+2. 读取 `data/pending-queue.json` 获取待处理队列
+3. 根据 `profile.json` 中的"教材进度"，用 `read` 工具加载对应课次的教材 .md（`references/textbook/book2/lessonXX.md`）
+4. 先过一遍待处理队列，询问用户本次要处理哪些条目
+5. 若检测到懈怠信号 → 先执行**懈怠处理分支**（见下方）
+6. 若状态正常 → 继续 Step 2
 
 ### Step 2: 提供基础任务（~90分钟）
 
@@ -136,7 +224,44 @@ Step 3: 若纳入计划
 - 明日余力预估: 有余力/刚好/想轻松点
 ```
 
-根据反馈更新动态档案，影响明日任务难度。
+根据反馈执行以下更新（全部通过 `scripts/save_data.py` 原子写入）：
+
+1. **更新 profile.json**：连续学习天数、教材进度、近期状态、弱项标记
+2. **追加 session-log.json**：本次会话的完整记录（session_id, duration, 完成度, 感受, 弱项, 新语法）
+3. **更新 pending-queue.json**：检查本次会话中是否产生了新的待处理事项（"下次再…""先记一下"等）
+4. **更新 events.json**：若有阶段事件（语料纳入、阶段转换等）
+
+禁止直接用 `write` 工具覆写 data/ 目录文件。所有写入必须走 `save_data.py`。
+
+## 教材使用规则
+
+教材内容采用两层文件机制：
+
+| 阶段 | 文件名 | 位置 | 说明 |
+|------|--------|------|------|
+| 原始提取 | `bookX_lessonYY.md` | `korean_learning_test/textbook_md/` | PyMuPDF 提取的 OCR 毛坯，含乱码 |
+| 清洗后 ✅ | `bookX_lessonYY_clean.md` | `references/textbook/bookX/` | LLM 校对后，可直接用于教学 |
+
+**只有 `_clean.md` 文件才能用于布置每日任务。** 原始 .md 仅作为提取中间产物保留。
+
+### 清洗流程（生成 _clean.md）
+
+1. 在 `korean_learning_test/` 用 PyMuPDF 提取该课 PDF → 生成 `bookX_lessonYY.md`
+2. agent 读取原始 .md，利用教材上下文知识修正 OCR 乱码
+3. 按「课文→语法→词汇→练习」四层结构重组
+4. 写入 `references/textbook/bookX/bookX_lessonYY_clean.md`
+
+### 自动检测
+
+每次即将进入新课时，agent 必须检查对应 `_clean.md` 是否存在：
+- 若 `references/textbook/bookX/bookX_lessonYY_clean.md` 存在 → 直接 `read` 使用
+- 若不存在 → 先执行清洗流程再布置任务
+
+### 教材引用方式
+
+- 每日任务的具体语法、课文、词汇**必须**从 `_clean.md` 中获取
+- 任务布置前先用 `read` 工具加载该课 `_clean.md`
+- 严禁凭记忆或搜索引擎拼凑教材内容
 
 ## 阶段体系（简要）
 
